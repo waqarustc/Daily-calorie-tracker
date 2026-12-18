@@ -20,7 +20,8 @@ import streamlit as st
 # ----------------------------------------------------------------------------
 DB_FILE = "calorie_tracker.db"
 TIMEZONE = ZoneInfo("Asia/Karachi")
-GROQ_MODEL = "openai/gpt-oss-20b"  # free Groq model; change here if Groq retires it
+# Free Gemini models, tried in order. If Google retires one, the next is used.
+GEMINI_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
 
 MEALS = ["Breakfast", "Lunch", "Dinner", "Snack"]
 ACTIVITY_LEVELS = {
@@ -182,20 +183,21 @@ def today():
 
 
 # ----------------------------------------------------------------------------
-# Groq AI: estimate nutrition for a food the user describes
+# Gemini AI: estimate nutrition for a food the user describes
 # ----------------------------------------------------------------------------
-def groq_key():
+def gemini_key():
     try:
-        return st.secrets["GROQ_API_KEY"]
+        return st.secrets["GEMINI_API_KEY"]
     except Exception:
         return None
 
 
 def ai_estimate(description):
-    """Ask Groq for calories and macros. Returns a dict or raises an error."""
-    from groq import Groq
+    """Ask Gemini for calories and macros. Returns a dict or raises an error."""
+    from google import genai
+    from google.genai import types
 
-    client = Groq(api_key=groq_key())
+    client = genai.Client(api_key=gemini_key())
     prompt = (
         "You are a nutrition assistant for Pakistani home cooking. Estimate the "
         f"nutrition for: {description}\n"
@@ -203,12 +205,22 @@ def ai_estimate(description):
         '{"name": "short food name", "serving": "household portion", '
         '"kcal": 0, "protein": 0, "carbs": 0, "fat": 0}'
     )
-    reply = client.chat.completions.create(
-        model=GROQ_MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.2,
+    config = types.GenerateContentConfig(
+        temperature=0.2, response_mime_type="application/json"
     )
-    text = reply.choices[0].message.content
+    last_error = None
+    for model in GEMINI_MODELS:
+        try:
+            reply = client.models.generate_content(
+                model=model, contents=prompt, config=config
+            )
+            text = reply.text
+            break
+        except Exception as error:  # model retired or busy: try the next one
+            last_error = error
+    else:
+        raise last_error
+
     match = re.search(r"\{.*\}", text, re.DOTALL)  # pull out the JSON part
     data = json.loads(match.group(0))
     return {
@@ -425,7 +437,7 @@ def my_foods_page(p):
     st.write("Add foods that aren't in the built-in list. They show up with a ⭐.")
 
     # Optional AI helper
-    if groq_key():
+    if gemini_key():
         with st.expander("🤖 Not sure of the numbers? Ask AI to estimate", expanded=True):
             text = st.text_input(
                 "Describe the food and portion",
@@ -440,7 +452,7 @@ def my_foods_page(p):
             if "ai_food" in st.session_state:
                 st.caption("AI values are estimates. Check them before saving.")
     else:
-        st.caption("Tip: add a GROQ_API_KEY secret to get free AI estimates here.")
+        st.caption("Tip: add a GEMINI_API_KEY secret to get free AI estimates here.")
 
     guess = st.session_state.get("ai_food", {})
     with st.form("custom_food", clear_on_submit=True):
